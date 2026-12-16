@@ -1,0 +1,593 @@
+---
+title: "Кількісна оцінка ризиків"
+subtitle: "Ризик-менеджмент · Зустріч 2"
+author: "Ігор Мірошниченко"
+institute: Міжнародний інститут бізнесу
+from: markdown+emoji
+title-slide-attributes:
+    data-background-iframe: .02_files/libs/colored-particles/index.html
+language: ../_language-ua.yml
+footer: Ризик-менеджмент · Зустріч 2
+format:
+  revealjs:
+    code-line-numbers: false
+    navigation-mode: vertical
+    transition: fade
+    background-transition: fade
+    chalkboard: true
+    logo: ../img/iib.jpg
+    slide-number: true
+    toc: true
+    toc-depth: 1
+    mouse-wheel: true
+    width: 1350
+    height: 759.375
+    highlight-style: github
+    fig-format: svg
+    theme: [default, ../custom.scss]
+preload-iframes: true
+execute:
+  echo: false
+  warning: false
+  message: false
+revealjs-plugins:
+  - verticator
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(ggplot2)
+library(dplyr)
+library(readxl)
+library(knitr)
+library(kableExtra)
+
+wb <- "materials/case-m2.xlsx"   # єдине джерело цифр кейсу
+
+navy <- "#1F3864"; blue <- "#447099"; red <- "#C00000"; grey <- "#8C8C8C"; gold <- "#BF9000"
+
+# числа в українському форматі
+f <- function(x, d = 1) format(round(x + sign(x) * 1e-9, d), nsmall = d, decimal.mark = ",", big.mark = " ", trim = TRUE)
+mf <- function(x, d = 1) gsub(",", "{,}", f(x, d), fixed = TRUE)  # для LaTeX
+pc <- function(x, d = 1) paste0(f(100 * x, d), "%")
+cell <- function(sheet, ref) read_excel(wb, sheet = sheet, range = ref, col_names = FALSE)[[1]]
+
+# 0_Дані
+S0 <- cell("0_Дані", "C15"); price <- cell("0_Дані", "C13"); fixed <- cell("0_Дані", "C18")
+cyc <- cell("0_Дані", "C16"); pay <- cell("0_Дані", "C17"); rate <- cell("0_Дані", "C10")
+cash <- cell("0_Дані", "C8"); credit <- cell("0_Дані", "C9")
+V <- read_excel(wb, "0_Дані", range = "B21:E25")
+names(V) <- c("var", "a", "c", "b")
+V$mean <- (V$a + V$b + V$c) / 3
+
+# 1_Реєстр: ризики-події
+ev <- read_excel(wb, "1_Реєстр", range = "A15:P25") |> filter(!is.na(`Подія`))
+names(ev)[c(11:16)] <- c("p", "lo", "mode", "hi", "xliq", "el")
+EL <- sum(ev$el)
+
+# 2_Модель (колонка C)
+mdl <- read_excel(wb, "2_Модель", range = "B5:C23", col_names = c("k", "v"))
+mv <- setNames(mdl$v, mdl$k)
+profit_mode <- mv[["Прибуток угоди за цих значень, млн грн"]]
+be_fx <- mv[["Беззбитковий курс, грн за 1 од. валюти"]]
+be_gap <- mv[["Запас до беззбиткового курсу, %"]]
+wc <- mv[["Оборотний капітал, млн грн"]]
+
+# прибуток угоди як функція змінних (та сама формула, що в книзі)
+deal <- function(fx, q, vcu, vce, el = EL) {
+  q * (price * fx - vcu - vce * fx) / 1e6 - fixed - q / 12 * (vcu + vce * fx) * (cyc + pay) / 30 / 1e6 * rate - el
+}
+profit_means <- deal(S0 * V$mean[1], V$mean[2], V$mean[3], V$mean[4])
+
+# 5_Монте-Карло
+mc <- read_excel(wb, "5_Монте-Карло", range = "AN30:AO2030")
+names(mc) <- c("profit", "liq")
+st <- setNames(cell("5_Монте-Карло", "F4:F12"),
+               c("n", "mean", "ploss", "p5", "ear", "p1", "es", "liq5", "pliq0"))
+se_ploss <- sqrt(st[["ploss"]] * (1 - st[["ploss"]]) / st[["n"]])
+
+# 4_Дерево
+tr <- read_excel(wb, "4_Дерево", range = "B4:H15")
+names(tr) <- c("alt", "ev_txt", "p", "r1", "nxt", "pay", "EV")
+EV_A <- tr$EV[1]; EV_B <- tr$EV[4]; EV_C <- tr$EV[11]
+pA <- tr$p[1]; pB <- tr$p[4]
+flex <- cell("4_Дерево", "C19")
+pA_star <- (EV_B - tr$pay[2]) / (tr$pay[1] - tr$pay[2])
+```
+
+# Початок
+
+## ВАШІ РЕЄСТРИ
+
+::: {.question}
+Одна-дві команди, по 3 хвилини на кожну. Розкажіть, яке рішення ви аналізуєте, назвіть три найважливіші ризики з реєстру і поясніть, як підбирали шкали під свою компанію.
+:::
+
+::: {.notes}
+Звернути увагу: чи ризики сформульовані як події; чи шкали прив'язані до EBITDA саме їхньої компанії; чи є можливості. Нагадати результат калібрування минулої зустрічі (скільки влучань було в групі).
+:::
+
+## ЧОГО БРАКУЄ КАРТІ РИЗИКІВ {.smaller}
+
+::: {.columns}
+::: {.column}
+Карта ризиків показує, що може піти не так, і оцінює ризики в балах.
+
+Але вона:
+
+- не відповідає на питання «скільки ми можемо втратити за рік?»;
+- дає однаковий бал частому дрібному ризику й рідкісному руйнівному;
+- нічого не каже про гроші на рахунку.
+:::
+::: {.column}
+Сьогодні переходимо від балів до гривень і розподілів:
+
+1. Три оцінки для кожної змінної.
+2. Модель угоди і точка беззбитковості.
+3. Чутливість: які змінні найсильніше впливають на результат.
+4. Дерево рішень: повний контракт чи пілот.
+5. Монте-Карло: 2 000 можливих років.
+:::
+:::
+
+# Від балів до гривень
+
+## РОЗДІЛ 2 КЕЙСУ: ЩО НОВОГО (10 ХВ)
+
+- Ірина зібрала оцінки за трьома точками для чотирьох змінних: курсу, обсягу, витрат у гривнях і в євро.
+- Для ризиків-подій вона оцінила ймовірність за рік і збитки (мінімум, найімовірніше значення, максимум).
+- Hemvist допускає пілот на 6 місяців, і Ірина порахувала три сценарії.
+
+::: {.question}
+Прочитайте розділ 2 і відкрийте `case-m2.xlsx`. У ньому вже є реєстр ризиків «Ясенки», порівняйте його зі своїм.
+:::
+
+## ТРИ ОЦІНКИ НА ЗМІННУ {.smaller}
+
+::: {.columns}
+::: {.column width="45%"}
+- Коли просиш одне число, зазвичай отримуєш план, і він оптимістичний.
+- Питання «а як погано може бути?» змушує подумати про погані сценарії.
+- Експерти зазвичай ставлять занадто вузькі межі, тому мінімум і максимум варто розширити.
+:::
+::: {.column width="55%"}
+```{r}
+V |>
+  transmute(`Змінна` = sub("^V[0-9]\\. ", "", var),
+            `Мін.` = c(pc(a[1] - 1, 0), f(a[2], 0), f(a[3], 0), f(a[4], 0)),
+            `Найімов.` = c(paste0("+", pc(c[1] - 1, 0)), f(c[2], 0), f(c[3], 0), f(c[4], 0)),
+            `Макс.` = c(paste0("+", pc(b[1] - 1, 0)), f(b[2], 0), f(b[3], 0), f(b[4], 0))) |>
+  kable(align = "lccc") |> kable_styling(font_size = 20)
+```
+:::
+:::
+
+## ТРИКУТНИЙ РОЗПОДІЛ {.smaller}
+
+```{r}
+#| fig-width: 12
+#| fig-height: 4.2
+#| fig-align: center
+tri_d <- function(x, a, c, b) ifelse(x < a | x > b, 0,
+                    ifelse(x <= c, 2 * (x - a) / ((b - a) * (c - a)), 2 * (b - x) / ((b - a) * (b - c))))
+lab <- c("V1. Курс, грн/€", "V2. Обсяг, од.", "V3. Витрати, грн/од.", "V4. Витрати, €/од.")
+sc <- c(S0, 1, 1, 1)
+dens <- bind_rows(lapply(1:4, function(i) {
+  a <- V$a[i] * sc[i]; c <- V$c[i] * sc[i]; b <- V$b[i] * sc[i]
+  x <- seq(a, b, length.out = 300)
+  data.frame(var = lab[i], x = x, y = tri_d(x, a, c, b))
+}))
+marks <- data.frame(var = lab, mode = V$c * sc, mean = V$mean * sc)
+ggplot(dens, aes(x, y)) +
+  geom_area(fill = blue, alpha = 0.25) + geom_line(colour = blue) +
+  geom_vline(data = marks, aes(xintercept = mode), colour = navy, linewidth = 0.9) +
+  geom_vline(data = marks, aes(xintercept = mean), colour = red, linetype = "dashed", linewidth = 0.9) +
+  facet_wrap(~var, scales = "free", nrow = 1) +
+  labs(x = NULL, y = NULL, caption = "Суцільна лінія: найімовірніше значення. Пунктир: середнє") +
+  theme_minimal(base_size = 13) + theme(axis.text.y = element_blank(), panel.grid.minor = element_blank())
+```
+
+- Це найпростіший розподіл, для якого достатньо трьох чисел від експерта.
+- Середнє дорівнює (мін. + найімов. + макс.) / 3. Якщо поганий хвіст довший, середнє зсувається в його бік.
+- На графіках усі чотири змінні скошені в несприятливий бік: курс і обсяг ліворуч, витрати праворуч.
+
+## РИЗИКИ-ПОДІЇ {.smaller}
+
+::: {.columns}
+::: {.column width="55%"}
+```{r}
+ev |>
+  transmute(ID, `p` = pc(p, 0), `Збитки, млн` = paste(f(lo), f(mode), f(hi), sep = " / "),
+            `Очікувана втрата` = f(el, 2)) |>
+  kable(align = "lccc") |> kable_styling(font_size = 18)
+```
+:::
+::: {.column width="45%"}
+- Подія або стається (з імовірністю *p*), або ні.
+- Якщо подія сталася, збиток беремо з трикутного розподілу.
+- Очікувана втрата дорівнює p × середній збиток.
+- Разом виходить `r f(EL, 2)` млн грн на рік. Стільки ризики-події коштують у середньому.
+
+За середнім не видно розмаху. Обстріл (R05) коштує в середньому лише `r f(ev$el[ev$ID == "R05"], 2)` млн, але якщо він станеться, збиток сягне `r f(ev$lo[ev$ID == "R05"], 0)`–`r f(ev$hi[ev$ID == "R05"], 0)` млн.
+:::
+:::
+
+# Модель угоди
+
+## МОДЕЛЬ ЗА НАЙІМОВІРНІШИХ ЗНАЧЕНЬ
+
+```{r}
+#| fig-width: 11
+#| fig-height: 4.3
+#| fig-align: center
+wf <- data.frame(
+  step = c("Виручка", "Змінні витрати", "Постійні витрати", "Фінансування\nоборотного капіталу",
+           "Очікувані втрати\nвід подій", "Прибуток угоди"),
+  val = c(mv[["Виручка, млн грн"]], -mv[["Змінні витрати, млн грн"]], -mv[["Додаткові постійні витрати, млн грн"]],
+          -mv[["Вартість фінансування, млн грн"]], -mv[["Очікувані втрати від ризиків-подій, млн грн"]], NA))
+wf$end <- cumsum(ifelse(is.na(wf$val), 0, wf$val)); wf$start <- c(0, head(wf$end, -1))
+wf$val[6] <- wf$end[6]; wf$start[6] <- 0
+wf$type <- c("in", "out", "out", "out", "out", "total")
+wf$id <- seq_len(nrow(wf))
+ggplot(wf) +
+  geom_rect(aes(xmin = id - 0.4, xmax = id + 0.4, ymin = start, ymax = end, fill = type)) +
+  geom_text(aes(x = id, y = pmax(start, end) + 4, label = f(val)), size = 5) +
+  scale_fill_manual(values = c(`in` = blue, out = "#E8A0A0", total = navy), guide = "none") +
+  scale_x_continuous(breaks = wf$id, labels = wf$step) +
+  labs(x = NULL, y = "млн грн") + theme_minimal(base_size = 14) + theme(panel.grid.major.x = element_blank())
+```
+
+Прибуток становить `r f(profit_mode, 1)` млн грн. Угода стане збитковою, якщо курс опуститься до `r f(be_fx, 2)` грн/€, тобто впаде на `r pc(be_gap)`.
+
+## ВАША ЧЕРГА: МОДЕЛЬ (10 ХВ)
+
+::: {.question}
+Аркуш `2_Модель`, жовта колонка «Ваш сценарій»:
+
+1. Поставте найгірші значення всіх чотирьох змінних одночасно. Який прибуток?
+2. Тепер поставте найкращі. Який прибуток?
+3. Чи можна сказати раді: «прибуток буде від … до …»? Чому це погана відповідь?
+:::
+
+::: {.notes}
+Усі найгірші значення разом майже ніколи не трапляються, найкращі теж. Такий діапазон нічого не каже про ймовірності, тому далі переходимо до чутливості й Монте-Карло.
+:::
+
+# Чутливість
+
+## ДІАГРАМА ТОРНАДО
+
+```{r}
+#| fig-width: 11
+#| fig-height: 4.2
+#| fig-align: center
+sens <- read_excel(wb, "3_Чутливість", range = "B4:G8")
+names(sens) <- c("var", "lo", "hi", "p_lo", "p_hi", "swing")
+base <- cell("3_Чутливість", "C10")
+sens <- sens |> mutate(var = factor(var, levels = var[order(swing)]))
+ggplot(sens) +
+  geom_segment(aes(y = var, yend = var, x = p_lo - base, xend = 0), colour = "#8FAADC", linewidth = 14) +
+  geom_segment(aes(y = var, yend = var, x = 0, xend = p_hi - base), colour = navy, linewidth = 14) +
+  geom_vline(xintercept = 0, colour = "black") +
+  geom_text(aes(y = var, x = p_lo - base, label = f(p_lo - base)), hjust = ifelse(sens$p_lo > base, -0.2, 1.2), size = 5) +
+  geom_text(aes(y = var, x = p_hi - base, label = f(p_hi - base)), hjust = ifelse(sens$p_hi > base, -0.2, 1.2), size = 5) +
+  scale_x_continuous(expand = expansion(mult = 0.15)) +
+  labs(x = "Зміна прибутку від базових значень, млн грн", y = NULL,
+       caption = "Світлі смуги: змінна на мінімумі. Темні: на максимумі. Решта змінних на найімовірніших значеннях") +
+  theme_minimal(base_size = 15)
+```
+
+## ЯК ЧИТАТИ ТОРНАДО {.smaller}
+
+::: {.columns}
+::: {.column}
+- Найбільше на прибуток впливають курс і витрати в гривнях.
+- На курс «Ясенка» вплинути не може. Цей ризик можна передати банку через форвард або прийняти.
+- Витрати в гривнях фабрика частково контролює: може укласти річний контракт на деревину чи підвищити продуктивність.
+- Обсяг впливає найменше, бо договір гарантує мінімум 8 400 од.
+:::
+::: {.column}
+Чого торнадо не враховує:
+
+- змінні змінюються по одній, хоча насправді часто рухаються разом;
+- не видно, наскільки ймовірний кожен край діапазону;
+- ризики-події враховано лише як середні втрати.
+
+::: {.question}
+Торнадо показує, на які змінні дивитися насамперед. Скільки компанія ризикує, порахуємо далі за допомогою Монте-Карло.
+:::
+:::
+:::
+
+# Дерево рішень
+
+## ПОВНИЙ КОНТРАКТ, ПІЛОТ ЧИ ВІДМОВА
+
+```{r}
+#| fig-width: 12.5
+#| fig-height: 5.4
+#| fig-align: center
+nodes <- data.frame(
+  x = c(0, 1, 1, 2, 2), y = c(0, 2.2, 0, 0.75, -0.75),
+  shape = c(22, 21, 21, 22, 22), fill = c(navy, gold, gold, navy, navy),
+  lab = c("", paste0("EV ", f(EV_A, 2)), paste0("EV ", f(EV_B, 2)), "", ""))
+e <- function(x1, y1, x2, y2, txt = "", on = TRUE) data.frame(x1, y1, x2, y2, txt, on)
+edges <- rbind(
+  e(0, 0, 1, 2.2, "А. Повний контракт"), e(0, 0, 1, 0, "Б. Пілот 6 міс."), e(0, 0, 3, -2.2, "В. Відмовитися", FALSE),
+  e(1, 2.2, 3, 2.75, paste0(pc(pA, 0), ": рік без збоїв (", f(tr$r1[1]), ") + розширення (", f(tr$nxt[1]), ")")),
+  e(1, 2.2, 3, 1.65, paste0(pc(1 - pA, 0), ": серйозні збої (", f(tr$r1[2]), ") + втрати (", f(tr$nxt[2]), ")")),
+  e(1, 0, 2, 0.75, paste0(pc(pB, 0), ": успіх (", f(tr$r1[4]), ")")),
+  e(1, 0, 2, -0.75, paste0(pc(1 - pB, 0), ": невдача (", f(tr$r1[7]), ")")),
+  e(2, 0.75, 3, 1.05, paste0("повний контракт далі (", f(tr$nxt[5]), ")")),
+  e(2, 0.75, 3, 0.45, "зупинитися (0)", FALSE),
+  e(2, -0.75, 3, -0.45, paste0("все одно повний (", f(tr$nxt[8]), ")"), FALSE),
+  e(2, -0.75, 3, -1.05, "зупинитися (0)"))
+leaves <- data.frame(x = 3, y = c(2.75, 1.65, 1.05, 0.45, -0.45, -1.05, -2.2),
+                     v = c(tr$pay[1], tr$pay[2], tr$r1[4] + tr$nxt[5], tr$r1[4], tr$r1[7] + tr$nxt[8], tr$r1[7], EV_C))
+ggplot() +
+  geom_segment(data = edges, aes(x = x1, y = y1, xend = x2, yend = y2, linetype = on), colour = grey) +
+  geom_text(data = edges, aes(x = (x1 + x2) / 2, y = (y1 + y2) / 2 + 0.17, label = txt), size = 4.1) +
+  geom_point(data = nodes, aes(x, y), shape = nodes$shape, fill = nodes$fill, size = 7, colour = "white") +
+  geom_text(data = nodes, aes(x, y - 0.33, label = lab), size = 4.6, fontface = "bold", colour = gold) +
+  geom_text(data = leaves, aes(x + 0.06, y, label = f(v)), hjust = 0, size = 5, fontface = "bold", colour = navy) +
+  scale_linetype_manual(values = c(`TRUE` = "solid", `FALSE` = "dashed"), guide = "none") +
+  coord_cartesian(xlim = c(-0.1, 3.3)) + theme_void()
+```
+
+## ЩО ПОКАЗУЄ ДЕРЕВО {.smaller}
+
+::: {.columns}
+::: {.column}
+- Очікувана цінність (EV): повний контракт `r f(EV_A, 2)`, пілот `r f(EV_B, 2)`, відмова `r f(EV_C, 1)` млн грн.
+- У вузлі рішення беремо кращий варіант (MAX), у вузлі випадку зважуємо результати на ймовірності.
+- Можливість зупинитися після невдалого пілоту варта `r f(flex, 1)` млн грн. Це і є цінність гнучкості.
+- У найгіршій гілці повний контракт дає `r f(tr$pay[2], 1)` млн грн, пілот `r f(tr$r1[7], 1)` млн грн.
+:::
+::: {.column}
+- За EV повний контракт кращий лише на `r f(EV_A - EV_B, 2)` млн.
+- Досить, щоб ймовірність успішного року знизилася з `r pc(pA, 0)` до `r pc(pA_star, 0)`, і кращим стане пілот.
+- Чи можемо ми оцінити цю ймовірність з точністю до `r round(100 * (pA - pA_star))` п.п.? Експерти рідко бувають настільки точними.
+
+::: {.question}
+EV зводить кожен варіант до одного числа. За ним не видно, що повний контракт з імовірністю `r pc(1 - pA, 0)` закінчиться збитком.
+:::
+:::
+:::
+
+## ВАША ЧЕРГА: ЧУТЛИВІСТЬ І ДЕРЕВО (15 ХВ)
+
+::: {.question}
+1. `3_Чутливість`: які дві змінні важать найбільше? Що з них «Ясенка» може контролювати?
+2. `4_Дерево`: змініть ймовірність успішного року для повного контракту. З якого значення пілот стає кращим?
+3. Що ви порадили б Олегу? Чи збігається ваша порада з варіантом із найбільшим EV?
+:::
+
+# Монте-Карло
+
+## ЯК ПРАЦЮЄ МОНТЕ-КАРЛО {.smaller}
+
+::: {.columns}
+::: {.column width="55%"}
+1. Для кожної змінної витягуємо випадкове значення з її трикутника.
+2. Для кожного ризику-події «кидаємо монетку» з імовірністю *p*. Якщо подія сталася, витягуємо розмір збитку.
+3. Рахуємо прибуток і резерв ліквідності цього «року».
+4. Повторюємо 2 000 разів.
+5. Дивимося на розподіл усіх 2 000 результатів.
+:::
+::: {.column width="45%"}
+Аркуш `5_Монте-Карло` побудовано на двох формулах:
+
+```
+Курс   = ТРИКУТНИК(RAND())
+Збиток = IF(RAND() < p; ТРИКУТНИК(RAND()); 0)
+```
+
+«ТРИКУТНИК» тут позначає формулу з мінімумом, найімовірнішим значенням і максимумом від експерта (наступний слайд).
+
+Кожен рядок аркуша описує один сценарій. Варіанти реагування на ризики теж рахують на цих самих сценаріях, щоб порівняння було чесним.
+:::
+:::
+
+## ЯК ВИПАДКОВЕ ЧИСЛО СТАЄ КУРСОМ
+
+```{r}
+#| fig-width: 11
+#| fig-height: 4.6
+#| fig-align: center
+a <- V$a[1] * S0; c <- V$c[1] * S0; b <- V$b[1] * S0
+tri_cdf <- function(x) ifelse(x <= c, (x - a)^2 / ((b - a) * (c - a)), 1 - (b - x)^2 / ((b - a) * (b - c)))
+tri_inv <- function(u) ifelse(u < (c - a) / (b - a), a + sqrt(u * (b - a) * (c - a)), b - sqrt((1 - u) * (b - a) * (b - c)))
+x <- seq(a, b, length.out = 400)
+us <- c(0.05, 0.30, 0.80)
+ggplot(data.frame(x, F = tri_cdf(x)), aes(x, F)) +
+  geom_line(colour = blue, linewidth = 1.3) +
+  geom_segment(data = data.frame(u = us, x = tri_inv(us)), aes(x = a, xend = x, y = u, yend = u),
+               colour = red, linetype = "dashed") +
+  geom_segment(data = data.frame(u = us, x = tri_inv(us)), aes(x = x, xend = x, y = u, yend = 0),
+               colour = red, arrow = arrow(length = unit(0.25, "cm"))) +
+  geom_label(data = data.frame(u = us, x = tri_inv(us)), aes(x = x, y = 0.04, label = f(x, 2)), size = 4.5) +
+  geom_text(data = data.frame(u = us), aes(x = a, y = u + 0.04, label = paste0("RAND() = ", f(u, 2))),
+            hjust = 0, size = 4.5, colour = red) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Середній курс за рік, грн/€", y = "Частка сценаріїв нижче") + theme_minimal(base_size = 15)
+```
+
+Випадкове число від 0 до 1 показує, яка частка сценаріїв лежить нижче. Формула переводить його в курс, і з трикутника експертів виходить 2 000 правдоподібних значень курсу.
+
+## РОЗПОДІЛ ПРИБУТКУ
+
+```{r}
+#| fig-width: 12
+#| fig-height: 4.6
+#| fig-align: center
+ggplot(mc, aes(profit)) +
+  geom_histogram(aes(fill = profit < 0), binwidth = 1, boundary = 0, colour = "white") +
+  scale_fill_manual(values = c(`FALSE` = blue, `TRUE` = red), guide = "none") +
+  geom_vline(xintercept = st[["mean"]], colour = navy, linewidth = 1) +
+  geom_vline(xintercept = profit_mode, colour = gold, linewidth = 1, linetype = "dashed") +
+  geom_vline(xintercept = st[["p5"]], colour = red, linewidth = 1, linetype = "dotted") +
+  annotate("label", x = st[["mean"]], y = Inf, vjust = 1.3, label = paste("середнє", f(st[["mean"]])), colour = navy) +
+  annotate("label", x = profit_mode, y = Inf, vjust = 2.6, label = paste("модель", f(profit_mode)), colour = gold) +
+  annotate("label", x = st[["p5"]], y = Inf, vjust = 3.9, label = paste("P5", f(st[["p5"]])), colour = red) +
+  coord_cartesian(xlim = c(quantile(mc$profit, 0.003), max(mc$profit))) +
+  labs(x = "Прибуток угоди за рік, млн грн", y = "Сценаріїв") + theme_minimal(base_size = 15)
+```
+
+## ПОКАЗНИКИ МОНТЕ-КАРЛО {.smaller}
+
+::: {.columns}
+::: {.column width="48%"}
+```{r}
+data.frame(
+  `Показник` = c("Середній прибуток", "Ймовірність збитку", "P5: у 5% сценаріїв гірше",
+                 "P1: раз на 100", "Середнє в 5% найгірших (ES)", "P5 резерву ліквідності",
+                 "Ймовірність, що резерв < 0"),
+  `Значення` = c(paste(f(st[["mean"]], 2), "млн"), pc(st[["ploss"]]), paste(f(st[["p5"]], 2), "млн"),
+                 paste(f(st[["p1"]], 2), "млн"), paste(f(st[["es"]], 2), "млн"),
+                 paste(f(st[["liq5"]], 2), "млн"), pc(st[["pliq0"]])),
+  check.names = FALSE) |>
+  kable(align = "lr") |> kable_styling(font_size = 20)
+```
+:::
+::: {.column width="52%"}
+- P5 (5-й процентиль): гірше буває лише в 5% сценаріїв. З цього числа зручно почати розмову про поганий рік.
+- Ймовірність збитку дорівнює частці сценаріїв, де прибуток нижче нуля.
+- P1 і ES описують глибшу частину хвоста. Саме там опиняються сценарії з обстрілом.
+- Резерв ліквідності дорівнює грошам плюс кредитна лінія мінус оборотний капітал і збитки. Він показує, чи вистачить грошей пережити поганий рік.
+:::
+:::
+
+## ЧОМУ СЕРЕДНЄ МЕНШЕ ЗА МОДЕЛЬ?
+
+::: {.columns}
+::: {.column}
+- Модель за найімовірніших значень: `r f(profit_mode)` млн.
+- Середнє за Монте-Карло: `r f(st[["mean"]])` млн.
+- Та сама модель за середніх значень змінних: `r f(profit_means)` млн.
+:::
+::: {.column}
+::: {.question}
+Модель за середніх значень дає майже те саме, що й Монте-Карло. Отже, різницю пояснює асиметрія трикутників: усі вони скошені в несприятливий бік. Тому план на найімовірніших значеннях систематично завищує результат. С. Севідж назвав це «хибою середніх» (*The Flaw of Averages*).
+:::
+:::
+:::
+
+## ПРИБУТОК І ГРОШІ
+
+```{r}
+#| fig-width: 12
+#| fig-height: 4
+#| fig-align: center
+ggplot(mc, aes(liq)) +
+  geom_histogram(aes(fill = liq < 0), binwidth = 1, boundary = 0, colour = "white") +
+  scale_fill_manual(values = c(`FALSE` = "#70AD47", `TRUE` = red), guide = "none") +
+  geom_vline(xintercept = st[["liq5"]], colour = red, linetype = "dotted", linewidth = 1) +
+  annotate("label", x = st[["liq5"]], y = Inf, vjust = 1.3, label = paste("P5", f(st[["liq5"]])), colour = red) +
+  coord_cartesian(xlim = c(quantile(mc$liq, 0.003), max(mc$liq))) +
+  labs(x = "Резерв ліквідності в найгірший момент року, млн грн", y = "Сценаріїв") + theme_minimal(base_size = 15)
+```
+
+Збиток трапляється в `r pc(st[["ploss"]])` сценаріїв, а гроші закінчуються в `r pc(st[["pliq0"]])`. Так виходить через `r f(wc, 1)` млн оборотного капіталу і затримку оплати (R06), яка майже не впливає на прибуток, проте забирає з каси 9 млн.
+
+## НАСКІЛЬКИ ТОЧНИЙ МОНТЕ-КАРЛО? {.smaller}
+
+::: {.columns}
+::: {.column width="55%"}
+```{r}
+#| fig-width: 7
+#| fig-height: 4.3
+run <- data.frame(n = seq_len(nrow(mc)), p = cumsum(mc$profit < 0) / seq_len(nrow(mc)))
+ggplot(run, aes(n, p)) +
+  geom_hline(yintercept = st[["ploss"]], colour = grey, linetype = "dashed") +
+  geom_line(colour = blue, linewidth = 1) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Кількість сценаріїв", y = "Ймовірність збитку") + theme_minimal(base_size = 14)
+```
+:::
+::: {.column width="45%"}
+- Зі зростанням кількості сценаріїв оцінка стабілізується, проте похибка лишається. Для 2 000 сценаріїв похибка ймовірності збитку становить
+
+$$SE = \sqrt{\frac{p(1-p)}{n}} \approx `r mf(100 * se_ploss, 1)`\text{ п.п.}$$
+
+- Отже, справжнє значення лежить приблизно між `r pc(st[["ploss"]] - 2 * se_ploss)` і `r pc(st[["ploss"]] + 2 * se_ploss)`.
+- Рішення не повинно залежати від третього знака після коми.
+:::
+:::
+
+## ОБМЕЖЕННЯ МОДЕЛІ {.smaller}
+
+- Модель вважає ризики незалежними, хоча взимку блекаути, черги на кордоні й нестача людей можуть збігтися. Через це реальний хвіст товщий.
+- Монте-Карло перетворює експертні оцінки на розподіл, але нових знань не додає. Якщо оцінки погані, поганим буде й результат, тому стежимо за калібруванням.
+- Модель річна, помісячного руху грошей у ній немає, а резерв ліквідності порахований спрощено, із запасом.
+- Ризиків, яких немає в реєстрі, немає й у моделі.
+
+::: {.question}
+Модель показує, на яких припущеннях тримається результат, що на нього найбільше впливає і наскільки поганим може бути поганий рік. Числа з неї варто обговорювати разом із цими припущеннями.
+:::
+
+## ВАША ЧЕРГА: МОНТЕ-КАРЛО (20 ХВ)
+
+::: {.question}
+Аркуш `5_Монте-Карло`:
+
+1. Знайдіть середній прибуток, ймовірність збитку, P5 і P5 резерву ліквідності.
+2. Перемкніть `0_Дані → C28` на 0 і перерахуйте книгу кілька разів (F9). Наскільки «стрибає» ймовірність збитку?
+3. Приберіть R05 (поставте p = 0). Що змінилося більше, середнє чи хвіст?
+4. Яке одне число ви показали б раді першим і чому?
+:::
+
+::: {.notes}
+Після п. 3 повернути p = 0,02. На п. 4 найчастіше називають ймовірність збитку (зрозуміла, але не показує розміру) і P5 (розмір поганого року). Сильна відповідь: ймовірність, що закінчаться гроші, бо вона стосується виживання фабрики. Підвести до апетиту до ризику на зустрічі 3: рада має сказати, які з цих чисел для неї важливі і з якими порогами.
+:::
+
+# Підсумки
+
+## ЩО МИ СЬОГОДНІ ЗРОБИЛИ {.smaller}
+
+::: {.recap}
+1. Описали кожну змінну трьома оцінками: мінімум, найімовірніше значення, максимум.
+2. Порахували модель угоди й беззбитковий курс.
+3. Побудували торнадо і дерево рішень, оцінили, скільки варта можливість почати з пілоту.
+4. Запустили Монте-Карло й отримали розподіл прибутку та резерву ліквідності.
+5. Побачили, що середній результат гірший за найімовірніший, а гроші можуть закінчитися навіть тоді, коли угода прибуткова.
+:::
+
+## ДОМАШНЄ ЗАВДАННЯ: КРОК 2 ПАСПОРТА РИЗИКІВ {.smaller}
+
+::: {.columns}
+::: {.column}
+**У `template.xlsx` для вашого рішення:**
+
+- `0_Дані`: ціна, обсяг, витрати, гроші й кредитна лінія, а також три оцінки для 2–4 головних змінних.
+- `1_Реєстр`: ймовірність і збитки (мін., найімов., макс.) для 3–5 найважливіших ризиків-подій.
+- Подивіться на `3_Чутливість` і `5_Монте-Карло`.
+:::
+::: {.column}
+**Підготуйте:**
+
+- середній прибуток, ймовірність збитку, P5, P5 резерву ліквідності;
+- дві змінні, що важать найбільше;
+- одне припущення, в якому ви найменше впевнені.
+
+::: {.p-85 .grey-mid}
+Якщо ваше рішення не схоже на контракт, задайте виручку через ціну й обсяг. «Валютні витрати» можна лишити нулем, а інвестиції розкласти в постійні витрати за рік.
+:::
+:::
+:::
+
+
+# Дякую за увагу! {.unnumbered .unlisted background-iframe=".02_files/libs/colored-particles/index.html"}
+
+<br> <br>
+
+{{< iconify mdi envelope >}} imiroshnychenko\@kse.org.ua
+
+{{< iconify ic baseline-telegram >}} [Data Mirosh](https://t.me/araprof)
+
+{{< iconify mdi linkedin >}} [\@ihormiroshnychenko](https://www.linkedin.com/in/ihormiroshnychenko/)
+
+{{< iconify mdi github >}} [\@aranaur](https://github.com/Aranaur)
+
+{{< iconify ion home >}} [aranaur.rbind.io](https://aranaur.rbind.io)

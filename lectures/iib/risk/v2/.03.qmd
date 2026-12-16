@@ -1,0 +1,624 @@
+---
+title: "Рішення в умовах ризику"
+subtitle: "Ризик-менеджмент · Зустріч 3"
+author: "Ігор Мірошниченко"
+institute: Міжнародний інститут бізнесу
+from: markdown+emoji
+title-slide-attributes:
+    data-background-iframe: .03_files/libs/colored-particles/index.html
+language: ../_language-ua.yml
+footer: Ризик-менеджмент · Зустріч 3
+format:
+  revealjs:
+    code-line-numbers: false
+    navigation-mode: vertical
+    transition: fade
+    background-transition: fade
+    chalkboard: true
+    logo: ../img/iib.jpg
+    slide-number: true
+    toc: true
+    toc-depth: 1
+    mouse-wheel: true
+    width: 1350
+    height: 759.375
+    highlight-style: github
+    fig-format: svg
+    theme: [default, ../custom.scss]
+preload-iframes: true
+execute:
+  echo: false
+  warning: false
+  message: false
+revealjs-plugins:
+  - verticator
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(ggplot2)
+library(dplyr)
+library(readxl)
+library(knitr)
+library(kableExtra)
+set.seed(2027)   # однаковий розкид точок у кожному рендері
+
+m2  <- "materials/case-m2.xlsx"    # зустріч 2 (курс 30.10.2026)
+m3  <- "materials/case-m3.xlsx"    # зустріч 3 (курс 14.12.2026), пакет не обрано
+key <- "materials/case-key.xlsx"   # ключ: обраний пакет і KRI
+
+navy <- "#1F3864"; blue <- "#447099"; red <- "#C00000"; grey <- "#8C8C8C"; gold <- "#BF9000"; green <- "#548235"
+
+f  <- function(x, d = 1) format(round(x + sign(x) * 1e-9, d), nsmall = d, decimal.mark = ",", big.mark = " ", trim = TRUE)
+pc <- function(x, d = 1) paste0(f(100 * x, d), "%")
+mf <- function(x, d = 1) gsub(",", "{,}", f(x, d), fixed = TRUE)
+cell <- function(wb, sheet, ref) read_excel(wb, sheet = sheet, range = ref, col_names = FALSE)[[1]]
+stat_names <- c("n", "mean", "ploss", "p5", "ear", "p1", "es", "liq5", "pliq0")
+st2 <- setNames(cell(m2, "5_Монте-Карло", "F4:F12"), stat_names)
+st3 <- setNames(cell(m3, "5_Монте-Карло", "F4:F12"), stat_names)
+S0_2 <- cell(m2, "0_Дані", "C15"); S0 <- cell(m3, "0_Дані", "C15")
+
+# параметри моделі (0_Дані)
+price <- cell(key, "0_Дані", "C13"); fixed <- cell(key, "0_Дані", "C18"); cyc <- cell(key, "0_Дані", "C16")
+pay <- cell(key, "0_Дані", "C17"); rate <- cell(key, "0_Дані", "C10"); cash <- cell(key, "0_Дані", "C8")
+credit <- cell(key, "0_Дані", "C9"); Qmode <- cell(key, "0_Дані", "D23")
+V1 <- unlist(read_excel(key, "0_Дані", range = "C22:E22", col_names = FALSE))
+
+# апетит і заходи (6_Рішення)
+app <- setNames(cell(key, "6_Рішення", "C5:C7"), c("ploss", "liq5", "p1"))
+opt <- read_excel(key, "6_Рішення", range = "A10:N15")
+names(opt) <- c("id", "name", "strat", "cost", "revpct", "pay", "h", "fwd", "comm", "coll", "target", "pm", "im", "flag")
+res_key <- read_excel(key, "6_Рішення", range = "B19:M26")
+names(res_key) <- c("var", "E", "dE", "ploss", "p5", "ear", "p1", "liq5", "k1", "k2", "k3", "verdict")
+kri <- read_excel(key, "6_Рішення", range = "B30:O35")[, c(1:6, 14)]
+names(kri) <- c("KRI", "Ризик", "Зараз", "Увага", "Дія", "Відповідальний", "Дія при перетині порогу «дія»")
+
+# реєстр: ймовірності й додатковий тиск на ліквідність
+reg <- read_excel(key, "1_Реєстр", range = "A15:O25")
+ids <- reg[[1]]; p_ev <- ifelse(is.na(reg[[11]]), 0, reg[[11]]); xliq <- ifelse(is.na(reg[[15]]), 0, reg[[15]])
+lo_ev <- reg[[12]]; md_ev <- reg[[13]]; hi_ev <- reg[[14]]
+
+# сценарії Монте-Карло з книги (ті самі 2 000 рядків)
+mc <- read_excel(key, "5_Монте-Карло", range = "F30:AM2030")
+FX <- mc[[1]]; Q <- mc[[2]]; VCu <- mc[[3]]; VCe <- mc[[4]]
+Uocc <- as.matrix(mc[, 5:14]); IMP <- as.matrix(mc[, 25:34])
+
+nz <- function(x, d = 0) ifelse(is.na(x), d, x)
+sim <- function(sel) {
+  PM <- rep(1, 10); IM <- rep(1, 10); cost <- 0; revp <- 0; payk <- pay; N <- 0; NF <- 0; NC <- 0; NCol <- 0
+  for (k in which(sel)) {
+    o <- opt[k, ]
+    cost <- cost + nz(o$cost); revp <- revp + nz(o$revpct)
+    if (nz(o$pay) > 0) payk <- min(payk, o$pay)
+    n <- nz(o$h) * Qmode * price
+    N <- N + n; NF <- NF + n * nz(o$fwd); NC <- NC + n * nz(o$comm); NCol <- NCol + n * nz(o$coll)
+    if (!is.na(o$target)) { j <- match(o$target, ids); PM[j] <- PM[j] * nz(o$pm, 1); IM[j] <- IM[j] * nz(o$im, 1) }
+  }
+  occ <- sweep(Uocc, 2, p_ev * PM, "<")
+  loss <- rowSums(occ * sweep(IMP, 2, IM, "*"))
+  xl <- rowSums(sweep(occ, 2, xliq, "*"))
+  unit <- VCu + VCe * FX
+  wc <- Q / 12 * unit * (cyc + payk) / 30 / 1e6
+  profit <- Q * (price * FX - unit) / 1e6 - fixed - wc * rate - loss - cost - revp * Q * price * FX / 1e6 +
+    (NF - N * FX) / 1e6 - NC * S0 / 1e6
+  liq <- cash + credit - wc - loss - xl - cost - NCol * S0 / 1e6
+  c(E = mean(profit), ploss = mean(profit < 0), p5 = unname(quantile(profit, 0.05)),
+    p1 = unname(quantile(profit, 0.01)), liq5 = unname(quantile(liq, 0.05)))
+}
+# усі 32 пакети
+grid <- expand.grid(rep(list(c(FALSE, TRUE)), 5)); names(grid) <- opt$id
+pk <- bind_cols(grid, as.data.frame(t(apply(grid, 1, sim)))) |>
+  mutate(label = apply(grid, 1, function(r) if (any(r)) paste(opt$id[r], collapse = "+") else "без заходів"),
+         ok = ploss <= app[["ploss"]] & liq5 >= app[["liq5"]] & p1 >= app[["p1"]])
+# перевірка: R-копія рушія = значення, які порахував Excel
+chk <- rbind(sim(rep(FALSE, 5)), t(sapply(1:5, function(k) sim(seq_len(5) == k))), sim(opt$flag == 1))
+xl  <- as.matrix(res_key[, c("E", "ploss", "p5", "p1", "liq5")])
+stopifnot(max(abs(chk - xl)) < 1e-6)
+
+pkg <- pk |> filter(label == paste(opt$id[opt$flag == 1], collapse = "+"))
+pkg5 <- pk |> filter(label == "T1+T2+T3+T4+T5")
+pkg_noT2 <- pk |> filter(label == "T1+T3+T4")
+n_ok <- sum(pk$ok)
+
+# курси НБУ (7_Курс_НБУ)
+fx <- read_excel(key, "7_Курс_НБУ", range = "A5:B149"); names(fx) <- c("date", "rate")
+fx$date <- as.Date(fx$date)
+win <- as.Date(read_excel(key, "7_Курс_НБУ", range = "M8:M10", col_names = FALSE)[[1]])
+var1 <- unlist(read_excel(key, "7_Курс_НБУ", range = "M17:O17", col_names = FALSE))
+pvar1 <- unlist(read_excel(key, "7_Курс_НБУ", range = "M18:O18", col_names = FALSE))
+p5_1 <- unlist(read_excel(key, "7_Курс_НБУ", range = "M14:O14", col_names = FALSE))
+sd_1 <- unlist(read_excel(key, "7_Курс_НБУ", range = "M16:O16", col_names = FALSE))
+var12 <- unlist(read_excel(key, "7_Курс_НБУ", range = "M24:O24", col_names = FALSE))
+p5_12 <- unlist(read_excel(key, "7_Курс_НБУ", range = "M22:O22", col_names = FALSE))
+expo <- cell(key, "7_Курс_НБУ", "M6")
+win_lab <- c("з 2015", "з 2018", "з жовтня 2023")
+
+# Байєс: R02 (кордон) і KRI «час проходження кордону > 48 год»
+prior <- p_ev[ids == "R02"]; sens <- 0.80; fa <- 0.15
+post_yes <- sens * prior / (sens * prior + fa * (1 - prior))
+post_no  <- (1 - sens) * prior / ((1 - sens) * prior + (1 - fa) * (1 - prior))
+mean_imp <- (lo_ev[ids == "R02"] + md_ev[ids == "R02"] + hi_ev[ids == "R02"]) / 3
+prior5 <- p_ev[ids == "R05"]; post5 <- 0.9 * prior5 / (0.9 * prior5 + 0.1 * (1 - prior5))
+```
+
+# Початок
+
+## ВАШІ МОДЕЛІ
+
+::: {.question}
+Одна-дві команди, по 3 хвилини на кожну. Покажіть середній прибуток, ймовірність збитку, P5 і резерв ліквідності вашого рішення. Які дві змінні найбільше впливають на результат? У якому припущенні ви найменше впевнені?
+:::
+
+::: {.notes}
+Типові проблеми: діапазони занадто вузькі (повернутися до калібрування); для ризиків-подій вказано p, але немає збитків; модель погано описує рішення команди. Команда має вміти пояснити, звідки взялося кожне число.
+:::
+
+## ВИХІДНА ТОЧКА {.smaller}
+
+::: {.columns}
+::: {.column}
+30 жовтня, за курсу `r f(S0_2, 2)` грн/€, модель давала:
+
+- середній прибуток `r f(st2[["mean"]])` млн;
+- ймовірність збитку `r pc(st2[["ploss"]])`;
+- гроші закінчуються в `r pc(st2[["pliq0"]])` сценаріїв;
+- раз на 100 років збиток сягає `r f(-st2[["p1"]])` млн.
+:::
+::: {.column}
+Сьогодні ухвалюємо рішення:
+
+1. Що змінив курс і скільки ми ризикуємо (VaR, EaR, CFaR).
+2. Апетит до ризику: що для ради неприйнятно.
+3. Заходи реагування: окремо і пакетом.
+4. KRI: на що дивитися щотижня і як оновлювати оцінки.
+5. Рекомендація раді.
+:::
+:::
+
+# Розділ 3: що змінилося
+
+## РОЗДІЛ 3 КЕЙСУ (10 ХВ)
+
+- Євро подешевшало з 52,25 грн 24 серпня до `r f(S0, 2)` грн 14 грудня.
+- Hemvist відмовила в пілоті: або повний контракт, або нічого.
+- На столі п'ять пропозицій: форвард, генератор, факторинг, страхування, контроль якості.
+- Ірина пропонує раді затвердити правила апетиту до ризику.
+
+::: {.question}
+Прочитайте розділ 3 і відкрийте `case-m3.xlsx`. Курс у ньому вже оновлено.
+:::
+
+## КУРС EUR/UAH
+
+```{r}
+#| fig-width: 12
+#| fig-height: 4.8
+#| fig-align: center
+fx_recent <- fx |> filter(date >= as.Date("2023-01-01"))
+ggplot(fx_recent, aes(date, rate)) +
+  annotate("rect", xmin = as.Date("2026-08-01"), xmax = max(fx$date), ymin = -Inf, ymax = Inf, alpha = 0.12, fill = red) +
+  geom_line(colour = navy, linewidth = 1.1) + geom_point(colour = navy, size = 1.4) +
+  geom_vline(xintercept = win[3], colour = grey, linetype = "dashed") +
+  annotate("text", x = win[3], y = max(fx_recent$rate), label = "жовтень 2023:\nкерована гнучкість",
+           hjust = -0.05, vjust = 1, size = 4.2, colour = grey) +
+  annotate("label", x = max(fx$date), y = S0, label = f(S0, 2), hjust = 1.1, colour = red) +
+  labs(x = NULL, y = "грн за 1 €, кінець місяця", caption = "Джерело: НБУ") +
+  theme_minimal(base_size = 15)
+```
+
+З 2023 року гривня до євро майже весь час слабшала. За чотири місяці 2026 року євро подешевшало на `r pc(1 - S0 / 52.2492)`.
+
+## ЩО ЗМІНИВ КУРС
+
+::: {.columns}
+::: {.column width="58%"}
+```{r}
+#| fig-width: 7.5
+#| fig-height: 4.6
+both <- bind_rows(
+  data.frame(meet = paste0("30 жовтня (", f(S0_2, 2), ")"),
+             profit = read_excel(m2, "5_Монте-Карло", range = "AN30:AN2030")[[1]]),
+  data.frame(meet = paste0("14 грудня (", f(S0, 2), ")"),
+             profit = read_excel(m3, "5_Монте-Карло", range = "AN30:AN2030")[[1]]))
+both$meet <- factor(both$meet, levels = unique(both$meet))   # спершу 30 жовтня, потім 14 грудня
+ggplot(both, aes(profit, fill = meet, colour = meet)) +
+  geom_density(alpha = 0.25, linewidth = 1, adjust = 0.8) +
+  geom_vline(xintercept = 0, colour = "black") +
+  scale_fill_manual(values = c(blue, red)) + scale_colour_manual(values = c(blue, red)) +
+  coord_cartesian(xlim = c(-15, 25)) +
+  labs(x = "Прибуток угоди, млн грн", y = NULL, fill = NULL, colour = NULL) +
+  theme_minimal(base_size = 14) + theme(legend.position = "top", axis.text.y = element_blank())
+```
+:::
+::: {.column width="42%"}
+```{r}
+data.frame(
+  ` ` = c("Середній прибуток", "Ймовірність збитку", "P5 прибутку", "P5 ліквідності"),
+  `30 жовтня` = c(f(st2[["mean"]], 2), pc(st2[["ploss"]]), f(st2[["p5"]], 2), f(st2[["liq5"]], 2)),
+  `14 грудня` = c(f(st3[["mean"]], 2), pc(st3[["ploss"]]), f(st3[["p5"]], 2), f(st3[["liq5"]], 2)),
+  check.names = FALSE) |>
+  kable(align = "lrr") |> kable_styling(font_size = 20)
+```
+
+Курс упав на `r pc(1 - S0 / S0_2)`, і весь розподіл зсунувся ліворуч. Ймовірність збитку зросла в `r f(st3[["ploss"]] / st2[["ploss"]], 1)` раза.
+:::
+:::
+
+# Скільки ми ризикуємо
+
+## VaR, EaR І CFaR {.smaller}
+
+| Міра | Питання | Як рахуємо | «Ясенка» |
+|---|---|---|---|
+| VaR (Value at Risk) | Скільки може втратити вартість позиції за період з імовірністю 95%? | 5-й процентиль зміни вартості | валютна виручка (далі) |
+| EaR (Earnings at Risk) | Наскільки прибуток може не дотягнути до очікуваного? | середнє мінус P5 прибутку | `r f(st3[["ear"]], 2)` млн |
+| CFaR (Cash Flow at Risk) | Скільки грошей залишиться в поганий рік? | P5 резерву ліквідності | `r f(st3[["liq5"]], 2)` млн |
+
+::: {.question}
+Нефінансовій компанії найбільше потрібні EaR і CFaR, бо вони стосуються прибутку й грошей. VaR зручно рахувати для окремої позиції, наприклад валютної виручки.
+:::
+
+## ІСТОРИЧНИЙ VaR ВАЛЮТНОЇ ВИРУЧКИ {.smaller}
+
+::: {.columns}
+::: {.column width="45%"}
+1. Беремо історію місячних змін курсу EUR/UAH.
+2. Застосовуємо кожну зміну до сьогоднішньої позиції: €`r f(expo, 0)` виручки на місяць × `r f(S0, 2)` грн.
+3. 5-й процентиль втрат і є VaR 95% на 1 місяць.
+
+Параметричний варіант припускає нормальний розподіл змін: VaR = 1,65 × σ × позиція.
+:::
+::: {.column width="55%"}
+```{r}
+data.frame(
+  `Вікно даних` = win_lab,
+  `P5 зміни за місяць` = pc(p5_1, 2),
+  `Історичний VaR, млн` = f(var1, 2),
+  `σ` = pc(sd_1, 2),
+  `Параметричний VaR, млн` = f(pvar1, 2),
+  check.names = FALSE) |>
+  kable(align = "lcccc") |> kable_styling(font_size = 19)
+```
+
+- Для вікна з 2015 року параметричний VaR удвічі більший за історичний. Один місяць 2015 року (+72%) сильно збільшує σ.
+- Для курсу, який пережив кілька девальвацій, нормальний розподіл підходить погано.
+:::
+:::
+
+## ЯК ВІКНО ДАНИХ ЗМІНЮЄ VaR
+
+```{r}
+#| fig-width: 12
+#| fig-height: 4.6
+#| fig-align: center
+ch12 <- fx |> mutate(base = lag(date, 12), chg = rate / lag(rate, 12) - 1) |> filter(!is.na(chg))
+w12 <- bind_rows(lapply(1:3, function(w) ch12 |> filter(base >= win[w]) |> mutate(win = win_lab[w])))
+w12$win <- factor(w12$win, levels = win_lab)
+p5df <- data.frame(win = factor(win_lab, levels = win_lab), p5 = p5_12)
+ggplot(w12, aes(chg, win)) +
+  annotate("rect", xmin = V1[1] - 1, xmax = V1[3] - 1, ymin = -Inf, ymax = Inf, alpha = 0.12, fill = gold) +
+  annotate("text", x = V1[1] - 1, y = Inf, label = "діапазон експертів (V1: мін. … макс.)", hjust = -0.02, vjust = 1.3, size = 4, colour = gold) +
+  geom_jitter(height = 0.15, width = 0, alpha = 0.55, colour = navy, size = 2) +
+  geom_point(data = p5df, aes(p5, win), colour = red, shape = 124, size = 14) +
+  geom_text(data = p5df, aes(p5, win, label = paste("P5", pc(p5, 1))), colour = red, vjust = -1.4, size = 4.5) +
+  geom_vline(xintercept = 0) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Зміна курсу EUR/UAH за 12 місяців (кожна точка відповідає одному року спостережень)", y = "Вікно даних") +
+  theme_minimal(base_size = 15)
+```
+
+Річний VaR валютної виручки становить `r f(var12[1])` млн за даними з 2015 року, `r f(var12[2])` млн з 2018 року і `r f(var12[3])` млн з жовтня 2023 року. Останнє вікно ризику взагалі не показує.
+
+## ЯКОМУ VaR ВІРИТИ {.smaller}
+
+::: {.columns}
+::: {.column}
+- Історичний VaR залежить від того, яке минуле ми вважаємо схожим на майбутнє.
+- У вікні з жовтня 2023 року немає жодного випадку зміцнення гривні, хоча зараз воно відбувається.
+- Експерти назвали мінімум −7%, а історія з 2015 року дає P5 `r pc(p5_12[1])`. Діапазон експертів виявився вужчим, ніж показує історія.
+:::
+::: {.column}
+::: {.question}
+**Ваша черга (15 хв), аркуш `7_Курс_НБУ`:**
+
+1. Порівняйте VaR для трьох вікон. Якому б ви повірили і чому?
+2. Змініть початок вікна 3 на 01.08.2024. Що сталося?
+3. Як би ви переписали мінімум для V1 у `0_Дані`?
+:::
+:::
+:::
+
+# Апетит до ризику
+
+## ЩО ТАКЕ АПЕТИТ ДО РИЗИКУ
+
+COSO ERM (2017) визначає апетит до ризику як типи й обсяг ризику, які організація готова прийняти заради створення вартості.
+
+- Апетит визначає рада директорів. Модель показує, скільки ризику несе рішення, а рада вирішує, скільки вона готова прийняти.
+- Апетит записують числами. Вони описують те, чого компанія не може собі дозволити втратити.
+- Без таких чисел будь-який захід здається корисним, і незрозуміло, коли заходів уже досить.
+
+## ЧЕРНЕТКА ІРИНИ {.smaller}
+
+::: {.columns}
+::: {.column width="55%"}
+Контракт приймаємо, лише якщо:
+
+| | Правило | Що захищає |
+|---|---|---|
+| 1 | Ймовірність збитку ≤ `r pc(app[["ploss"]], 0)` | прибуток |
+| 2 | P5 резерву ліквідності ≥ `r f(app[["liq5"]], 0)` млн | гроші, щоб не зупинитися |
+| 3 | P1 прибутку ≥ `r f(app[["p1"]], 0)` млн | виживання в рідкісний дуже поганий рік |
+:::
+::: {.column width="45%"}
+Без заходів (курс `r f(S0, 2)`):
+
+- ймовірність збитку `r pc(st3[["ploss"]])` ✗
+- P5 ліквідності `r f(st3[["liq5"]], 1)` млн ✗
+- P1 прибутку `r f(st3[["p1"]], 1)` млн ✗
+
+::: {.question}
+Усі три правила порушено. Повний контракт «як є» рада не прийме.
+:::
+:::
+:::
+
+::: {.notes}
+Питання для обговорення (завдання 5): чому правило 1 обмежує ймовірність збитку, хоча можна було б обмежити його розмір? Чи не надто м'яке правило 3 для сімейної фабрики? Що б змінилося, якби рада хотіла P(збиток) ≤ 5%?
+:::
+
+# Реагування
+
+## СТРАТЕГІЇ РЕАГУВАННЯ {.smaller}
+
+| Стратегія | Суть | «Ясенка» |
+|---|---|---|
+| Уникнути | не робити того, що створює ризик | відмовитися від контракту |
+| Зменшити | знизити ймовірність або збиток | генератор (T2), контроль якості (T5); форвард (T1) зменшує валютну позицію |
+| Передати | перекласти на того, хто готовий його нести | факторинг (T3), страхування (T4) |
+| Прийняти | свідомо нести ризик, коли захист коштує дорожче | усе, що лишилося після заходів |
+
+Для можливостей є відповідні стратегії: використати, посилити, розділити, прийняти. Наприклад, бездоганний перший рік стане аргументом, щоб розширити контракт на CZ/SK.
+
+## ВАША ЧЕРГА: ЗАХОДИ (25 ХВ)
+
+::: {.question}
+Аркуш `6_Рішення` у `case-m3.xlsx`:
+
+1. Подивіться на T1–T5 поодинці. Що кожен покращує, а що погіршує? Який із них найдешевший і чи розв'язує він проблему?
+2. Колонка «У пакеті»: знайдіть набір заходів, за якого виконуються всі три правила, з найбільшим середнім прибутком.
+3. Чи варто додавати до пакета T5? Чому?
+:::
+
+## ЗАХОДИ ПООДИНЦІ {.smaller}
+
+```{r}
+mark <- function(x) cell_spec(x, background = ifelse(x == "✓", "#C6EFCE", "#FFC7CE"))
+res_key |>
+  slice(1:6) |>
+  transmute(`Варіант` = var, `Середній прибуток` = f(E, 2), `Зміна` = f(dE, 2),
+            `Ймовірність збитку` = pc(ploss), `P1` = f(p1, 1), `P5 ліквідності` = f(liq5, 1),
+            `1` = mark(k1), `2` = mark(k2), `3` = mark(k3)) |>
+  kable(format = "html", escape = FALSE, align = "lrrrrrccc") |> kable_styling(font_size = 19)
+```
+
+- Форвард майже нічого не коштує і зменшує ймовірність збитку, проте гарантійний депозит 5% забирає ліквідність.
+- Факторинг покращує ліквідність, страхування зменшує збиток у найгірших сценаріях. Жоден захід окремо не виконує всіх правил.
+- Контроль якості погіршує всі показники: ми платимо `r f(opt$cost[5])` млн, а очікувана втрата зменшується лише на ≈ `r f(0.67 * p_ev[ids == "R04"] * (lo_ev[ids == "R04"] + md_ev[ids == "R04"] + hi_ev[ids == "R04"]) / 3, 2)` млн.
+
+## УСІ 32 ПАКЕТИ
+
+```{r}
+#| fig-width: 12
+#| fig-height: 4.8
+#| fig-align: center
+ggplot(pk, aes(E, ploss)) +
+  geom_hline(yintercept = app[["ploss"]], colour = grey, linetype = "dashed") +
+  geom_point(aes(colour = ok), size = 4, alpha = 0.85) +
+  ggrepel::geom_text_repel(data = pk |> filter(ok | label %in% c("без заходів", "T1+T2+T3+T4+T5", "T1+T3+T4")),
+                           aes(label = label), size = 4.2, box.padding = 0.5) +
+  scale_colour_manual(values = c(`TRUE` = green, `FALSE` = "#E8A0A0"),
+                      labels = c(`TRUE` = "усі три правила виконано", `FALSE` = "хоча б одне порушено"), name = NULL) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Середній прибуток, млн грн", y = "Ймовірність збитку") +
+  theme_minimal(base_size = 15) + theme(legend.position = "top")
+```
+
+Правила апетиту виконують `r n_ok` з 32 наборів. Найбільший середній прибуток серед них дає `r pk$label[pk$ok][which.max(pk$E[pk$ok])]`.
+
+## ЧИ ВАРТО ЗНИЖУВАТИ КОЖЕН РИЗИК {.smaller}
+
+```{r}
+bind_rows(pkg_noT2 |> mutate(n = "Без генератора"), pkg |> mutate(n = "Обраний пакет"), pkg5 |> mutate(n = "Пакет + контроль якості")) |>
+  transmute(` ` = n, `Заходи` = label, `Середній прибуток` = f(E, 2), `Ймовірність збитку` = pc(ploss),
+            `P1` = f(p1, 1), `P5 ліквідності` = f(liq5, 1),
+            `Апетит` = cell_spec(ifelse(ok, "✓", "✗"), background = ifelse(ok, "#C6EFCE", "#FFC7CE"))) |>
+  kable(format = "html", escape = FALSE, align = "llrrrrc") |> kable_styling(font_size = 20)
+```
+
+::: {.columns}
+::: {.column}
+- Генератор окремо не виконує жодного правила, але без нього пакет не проходить, бо блекаути трапляються найчастіше.
+- Пакет навіть підвищує середній прибуток, бо генератор і форвард у середньому окупаються.
+:::
+::: {.column}
+- Контроль якості зменшує ризик R04, проте коштує більше, ніж дає. З ним пакет перестає виконувати правила.
+- Отже, шукаємо найдешевший спосіб утримати ризик у межах апетиту. Знижувати його ще далі немає сенсу.
+:::
+:::
+
+# Моніторинг
+
+## KRI: КЛЮЧОВІ ІНДИКАТОРИ РИЗИКУ {.smaller}
+
+::: {.columns}
+::: {.column width="35%"}
+- KRI має сигналізувати до події, як черги на кордоні. Зірвана поставка вже сама є подією.
+- У кожного KRI два пороги: «увага» і «дія».
+- Для кожного є власник і заздалегідь погоджена дія.
+:::
+::: {.column width="65%"}
+```{r}
+kri |>
+  mutate(`Зараз` = ifelse(`KRI` == "Курс EUR/UAH (НБУ), грн", f(`Зараз`, 2), f(`Зараз`, 0))) |>
+  kable(align = "llcccll") |> kable_styling(font_size = 15) |>
+  column_spec(c(1, 7), width = "16em")
+```
+:::
+:::
+
+## ЩО РОБИТИ, КОЛИ KRI СПРАЦЮВАВ {.smaller}
+
+::: {.columns}
+::: {.column width="48%"}
+Ризик R02, блокада кордону. До початку сезону його ймовірність `r pc(prior, 0)`.
+
+Індикатор: час проходження кордону понад 48 год. За досвідом минулих зим логісти оцінюють:
+
+- якщо криза справді назріває, KRI спрацьовує у `r pc(sens, 0)` випадків;
+- у спокійні зими хибна тривога буває в `r pc(fa, 0)` випадків.
+
+KRI спрацював. Яка тепер ймовірність кризи?
+:::
+::: {.column width="52%"}
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.6
+n_c <- round(100 * prior); tp <- round(n_c * sens); fn <- n_c - tp; fp <- round((100 - n_c) * fa); tn <- 100 - n_c - fp
+cat_ <- c(rep("Криза, KRI спрацював", tp), rep("Криза, KRI мовчить", fn),
+          rep("Хибна тривога", fp), rep("Спокійна зима, KRI мовчить", tn))
+waf <- data.frame(x = rep(1:10, 10), y = rep(10:1, each = 10), cat = factor(cat_, levels = unique(cat_)))
+ggplot(waf, aes(x, y, fill = cat)) + geom_tile(colour = "white", linewidth = 1.2) +
+  scale_fill_manual(values = c(red, "#F4B183", gold, "#D9D9D9"), name = NULL) +
+  coord_equal() + theme_void(base_size = 13) + theme(legend.position = "bottom") +
+  guides(fill = guide_legend(nrow = 2))
+```
+:::
+:::
+
+## ТЕОРЕМА БАЙЄСА: ОНОВЛЮЄМО ОЦІНКУ {.smaller}
+
+$$P(\text{криза}\mid\text{KRI}) = \frac{P(\text{KRI}\mid\text{криза})\,P(\text{криза})}{P(\text{KRI})}$$
+
+::: {.columns}
+::: {.column}
+- KRI спрацював: `r pc(prior, 0)` → `r pc(post_yes, 0)`.
+- KRI мовчить: `r pc(prior, 0)` → `r pc(post_no, 0)`.
+- Очікувана втрата R02 зростає з `r f(prior * mean_imp, 2)` до `r f(post_yes * mean_imp, 2)` млн. За таких цифр варто везти буферний запас на склад у Польщі.
+:::
+::: {.column}
+З рідкісними подіями треба бути обережними. Ймовірність обстрілу (R05) `r pc(prior5, 0)`. Навіть дуже добрий індикатор (90% влучань, 10% хибних тривог) після тривоги підніме її лише до `r pc(post5, 0)`.
+
+::: {.question}
+Сигнал KRI змінює ймовірність події, проте не означає, що подія неминуча. Чим рідкісніша подія, тим більше хибних тривог, тому дії на кожному порозі краще погодити заздалегідь.
+:::
+:::
+:::
+
+# Рішення
+
+## ВАША ЧЕРГА: РЕКОМЕНДАЦІЯ РАДІ (20 ХВ)
+
+::: {.question}
+Одна сторінка від команди:
+
+1. Чи брати контракт і з якими заходами.
+2. Чому: які правила апетиту виконано, скільки це коштує, що лишається незахищеним.
+3. Чи погоджуєтеся ви з правилами Ірини? Що змінили б?
+4. 3–5 KRI: пороги «увага» і «дія», власник, дія.
+
+Дві команди презентують (по 3 хв).
+:::
+
+## НАША РЕКОМЕНДАЦІЯ {.smaller}
+
+::: {.columns}
+::: {.column}
+Рекомендуємо брати контракт з пакетом `r pkg$label`:
+
+- середній прибуток `r f(pkg$E, 2)` млн (без заходів `r f(st3[["mean"]], 2)`);
+- ймовірність збитку `r pc(pkg$ploss)` (правило: ≤ `r pc(app[["ploss"]], 0)`);
+- P5 ліквідності `r f(pkg$liq5, 1)` млн (правило: ≥ `r f(app[["liq5"]], 0)`);
+- P1 прибутку `r f(pkg$p1, 1)` млн (правило: ≥ `r f(app[["p1"]], 0)`).
+
+Контроль якості (T5) не брати. Якість перевіряти в межах поточних процедур і стежити за рекламаціями.
+:::
+::: {.column}
+Про що варто відверто сказати раді:
+
+- модель не враховує кореляцій, тому взимку збіг кількох ризиків може виявитися гіршим, ніж у розрахунку;
+- експертний діапазон курсу вужчий за історію з 2015 року, тож модель варто перевірити на ширшому;
+- ціна фіксована на рік, тому на другий рік доведеться домовлятися про нову ціну або валютне застереження;
+- лишаються залежність від власника й від одного клієнта. Це стратегічні ризики, і рада має займатися ними окремо.
+:::
+:::
+
+# Підсумки курсу
+
+## КРОКИ ISO 31000 У КУРСІ {.smaller}
+
+| Крок ISO 31000 | Питання | Інструменти курсу |
+|---|---|---|
+| Контекст і цілі | Яке рішення і що для нас важливо? | стратегічний профіль, EBITDA для шкал |
+| Ідентифікація | Що може піти не так (і добре)? | причина → подія → наслідок, pre-mortem, реєстр |
+| Аналіз | Наскільки ймовірно і скільки коштує? | шкали 5×5, модель, торнадо, дерево, Монте-Карло |
+| Оцінювання | Чи прийнятно? | апетит до ризику, EaR, CFaR, VaR |
+| Реагування | Що робимо і чи досить? | 4 стратегії, порівняння пакетів на тих самих сценаріях |
+| Моніторинг | Як дізнаємося вчасно? | KRI з порогами і власниками, оновлення за Байєсом |
+
+## ФІНАЛЬНЕ ЗАВДАННЯ: ПАСПОРТ РИЗИКІВ {.smaller}
+
+::: {.columns}
+::: {.column}
+Що здає команда (2–3 людини):
+
+1. Презентацію для ради директорів, ~7 слайдів:
+    - компанія і рішення;
+    - апетит до ризику;
+    - карта топ-ризиків;
+    - кількісна оцінка 1–2 ризиків (розподіл, P5, EaR);
+    - порівняння варіантів реагування;
+    - рекомендація;
+    - KRI і моніторинг.
+2. Заповнену робочу книгу (`template.xlsx`).
+:::
+::: {.column}
+Як оцінюємо:
+
+- Паспорт ризиків дає 70% оцінки, робота на зустрічах 30%.
+- Найбільше уваги приділяємо логіці: звідки взялися числа, чому обрано такий апетит і такі заходи.
+- Шаблон презентації та критерії оцінювання ви отримаєте окремими файлами.
+- Строк здачі визначають правила МІБ.
+
+::: {.question}
+Кроки 1 і 2 у вас уже є. Лишилося додати апетит, заходи і KRI.
+:::
+:::
+:::
+
+## ЩО МИ СЬОГОДНІ ЗРОБИЛИ {.smaller}
+
+::: {.recap}
+1. Подивилися, як падіння курсу на `r pc(1 - S0 / S0_2)` змінило розподіл прибутку.
+2. Порахували історичний і параметричний VaR і побачили, як результат залежить від вікна даних.
+3. Розібрали апетит до ризику як рішення ради, записане числами.
+4. Порівняли заходи окремо і всі 32 пакети на тих самих сценаріях.
+5. Знайшли пакет, що виконує правила апетиту, і побачили, як зайвий захід його ламає.
+6. Склали KRI і за теоремою Байєса оновили ймовірність після сигналу індикатора.
+:::
+
+# Дякую за увагу! {.unnumbered .unlisted background-iframe=".03_files/libs/colored-particles/index.html"}
+
+<br> <br>
+
+{{< iconify mdi envelope >}} imiroshnychenko\@kse.org.ua
+
+{{< iconify ic baseline-telegram >}} [Data Mirosh](https://t.me/araprof)
+
+{{< iconify mdi linkedin >}} [\@ihormiroshnychenko](https://www.linkedin.com/in/ihormiroshnychenko/)
+
+{{< iconify mdi github >}} [\@aranaur](https://github.com/Aranaur)
+
+{{< iconify ion home >}} [aranaur.rbind.io](https://aranaur.rbind.io)
