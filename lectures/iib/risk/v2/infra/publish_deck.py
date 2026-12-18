@@ -16,6 +16,7 @@ Usage (from anywhere):
 Credentials come from the environment (never commit them):
     POSIT_CC_CLIENT_ID, POSIT_CC_CLIENT_SECRET, POSIT_CC_ACCOUNT
 Generate them at connect.posit.cloud -> account -> Client Credentials.
+Without them the script uses the Connect Cloud account rsconnect saved on an earlier run.
 """
 
 from __future__ import annotations
@@ -57,12 +58,20 @@ suppressMessages(library(rsconnect))
 a <- commandArgs(trailingOnly = TRUE)
 dir <- a[1]; name <- a[2]; title <- a[3]; recordDir <- a[4]
 
-connectCloudClientCredentials(
-  clientId     = Sys.getenv("POSIT_CC_CLIENT_ID"),
-  clientSecret = Sys.getenv("POSIT_CC_CLIENT_SECRET"),
-  accountName  = Sys.getenv("POSIT_CC_ACCOUNT"),
-  quiet        = TRUE
-)
+# With POSIT_CC_* set, (re)register the account; otherwise use the one rsconnect saved earlier.
+account <- Sys.getenv("POSIT_CC_ACCOUNT")
+if (nzchar(Sys.getenv("POSIT_CC_CLIENT_SECRET"))) {
+  connectCloudClientCredentials(
+    clientId     = Sys.getenv("POSIT_CC_CLIENT_ID"),
+    clientSecret = Sys.getenv("POSIT_CC_CLIENT_SECRET"),
+    accountName  = account,
+    quiet        = TRUE
+  )
+} else {
+  saved <- accounts(server = "connect.posit.cloud")$name
+  if (!length(saved)) stop("No saved Connect Cloud account: set POSIT_CC_* and run again")
+  if (!nzchar(account)) account <- saved[1]
+}
 
 deployApp(
   appDir         = dir,
@@ -71,7 +80,7 @@ deployApp(
   appTitle       = title,
   appPrimaryDoc  = "index.html",
   server         = "connect.posit.cloud",
-  account        = Sys.getenv("POSIT_CC_ACCOUNT"),
+  account        = account,
   launch.browser = FALSE,
   forceUpdate    = TRUE,
   lint           = FALSE
@@ -138,9 +147,11 @@ def main() -> None:
     ap.add_argument("--title", help="Connect Cloud content title")
     args = ap.parse_args()
 
-    for var in ("POSIT_CC_CLIENT_ID", "POSIT_CC_CLIENT_SECRET", "POSIT_CC_ACCOUNT"):
-        if not os.environ.get(var):
-            sys.exit(f"{var} is not set")
+    # Either all three POSIT_CC_* are set, or none: then the account rsconnect saved is used.
+    given = [v for v in ("POSIT_CC_CLIENT_ID", "POSIT_CC_CLIENT_SECRET", "POSIT_CC_ACCOUNT")
+             if os.environ.get(v)]
+    if given and len(given) < 3:
+        sys.exit("set all of POSIT_CC_CLIENT_ID, POSIT_CC_CLIENT_SECRET, POSIT_CC_ACCOUNT, or none")
 
     record = json.loads(RECORD.read_text(encoding="utf-8")) if RECORD.exists() else {}
     entry = record.get(args.stem, {})
